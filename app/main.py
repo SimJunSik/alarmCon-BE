@@ -3,9 +3,13 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from httpx import HTTPError
+from slowapi import Limiter
+from slowapi.errors import RateLimitExceeded
+from slowapi.util import get_remote_address
 
 from app.core.config import get_settings
 from app.core.logging import setup_logging
@@ -26,6 +30,13 @@ app.add_middleware(
 )
 
 openai_client = OpenAIClient()
+limiter = Limiter(key_func=get_remote_address)
+app.state.limiter = limiter
+
+
+@app.exception_handler(RateLimitExceeded)
+async def rate_limit_handler(request: Request, exc: RateLimitExceeded) -> JSONResponse:
+    return JSONResponse(status_code=429, content={"detail": "Rate limit exceeded"})
 
 VIBRATION_SYSTEM_PROMPT = (
     "You generate Android vibration patterns. Output ONLY a comma-separated "
@@ -60,7 +71,9 @@ async def health_check() -> HealthResponse:
 
 
 @app.post("/v1/vibration/pattern", response_model=VibrationPatternResponse)
+@limiter.limit("10/minute")
 async def create_vibration_pattern(
+    request: Request,
     payload: VibrationPatternRequest,
 ) -> VibrationPatternResponse:
     user_prompt = (payload.user_prompt or "").strip()
