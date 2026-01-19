@@ -1,9 +1,7 @@
-from __future__ import annotations
-
 import logging
 from typing import Any, Dict
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from httpx import HTTPError
@@ -19,6 +17,7 @@ from app.services.openai_client import OpenAIClient
 settings = get_settings()
 setup_logging(settings.log_level)
 logger = logging.getLogger(__name__)
+VibrationPatternRequest.model_rebuild()
 
 app = FastAPI(title=settings.app_name)
 app.add_middleware(
@@ -74,7 +73,7 @@ async def health_check() -> HealthResponse:
 @limiter.limit("10/minute")
 async def create_vibration_pattern(
     request: Request,
-    payload: VibrationPatternRequest,
+    payload: VibrationPatternRequest = Body(...),
 ) -> VibrationPatternResponse:
     user_prompt = (payload.user_prompt or "").strip()
     final_prompt = (
