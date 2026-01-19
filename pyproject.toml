@@ -1,0 +1,12 @@
+[project]
+name = "alarmcon-be"
+version = "0.1.0"
+description = "FastAPI backend template with OpenAI API spec"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi==0.115.6",
+    "httpx==0.27.2",
+    "pydantic-settings==2.7.1",
+    "uvicorn[standard]==0.30.6",
+]
