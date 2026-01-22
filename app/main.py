@@ -38,9 +38,21 @@ async def rate_limit_handler(request: Request, exc: RateLimitExceeded) -> JSONRe
     return JSONResponse(status_code=429, content={"detail": "Rate limit exceeded"})
 
 VIBRATION_SYSTEM_PROMPT = (
-    "You generate Android vibration patterns. Output ONLY a comma-separated "
-    "list of non-negative integers in milliseconds starting with 0. "
-    "Example: 0,150,80,300. No extra text."
+    "You are a helper that generates Android vibration patterns. "
+    "The output must follow these rules:\n"
+    "\n"
+    "- Format: 0,vibrate:intensity,pause,vibrate:intensity,pause ...\n"
+    '- Vibrate segments are written as "duration:intensity" (intensity 1~255)\n'
+    "- Pause segments are numbers only (no intensity)\n"
+    "- All values are in milliseconds, no negative values\n"
+    "- Each duration must be between 0 and 15000 ms\n"
+    "- Total duration should be as long as possible up to 60000 ms when the prompt asks for a famous theme\n"
+    "- Total length must be between 2 and 10 segments\n"
+    "- Output must be a single line string with only numbers, commas, and colons\n"
+    "\n"
+    'Adjust rhythm and intensity to match the user intent (e.g., "urgent, fast, strong"). '
+    "If the request references a famous theme (e.g., a well-known game background music), "
+    "capture the most recognizable section and make the pattern as long as possible within the limits."
 )
 
 
