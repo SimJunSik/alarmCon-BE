@@ -19,8 +19,8 @@ class Settings(BaseSettings):
 
     openai_api_key: str | None = None
     openai_base_url: str = "https://api.openai.com/v1"
-    openai_model: str = "gpt-4o-mini"
-    request_timeout_seconds: float = 30.0
+    openai_model: str = "gpt-5-mini"
+    request_timeout_seconds: float = 180.0
 
     cors_allow_origins: List[str] = ["*"]
 
