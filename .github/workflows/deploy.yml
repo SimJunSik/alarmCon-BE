@@ -10,6 +10,8 @@ env:
   ECR_REPOSITORY: alarmcon
   ECS_CLUSTER: busy-hamster-9rgw7z
   ECS_SERVICE: alarmcon-task-service-34k5mcx2
+  LISTENER_ARN: arn:aws:elasticloadbalancing:ap-southeast-2:285750004415:listener/app/alarmcon-lb/c1bf6fa32ae9a1ea/de45b2b101322d59
+  TARGET_GROUP_ARN: arn:aws:elasticloadbalancing:ap-southeast-2:285750004415:targetgroup/alarmcon-group-green/6d0ce6c2aac8f1ee
 
 jobs:
   deploy:
@@ -49,3 +51,17 @@ jobs:
             --service ${{ env.ECS_SERVICE }} \
             --region ${{ env.AWS_REGION }} \
             --force-new-deployment
+
+      - name: Wait for service stability
+        run: |
+          aws ecs wait services-stable \
+            --cluster ${{ env.ECS_CLUSTER }} \
+            --services ${{ env.ECS_SERVICE }} \
+            --region ${{ env.AWS_REGION }}
+
+      - name: Switch listener to green target group
+        run: |
+          aws elbv2 modify-listener \
+            --listener-arn ${{ env.LISTENER_ARN }} \
+            --default-actions Type=forward,TargetGroupArn=${{ env.TARGET_GROUP_ARN }} \
+            --region ${{ env.AWS_REGION }}
