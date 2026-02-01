@@ -88,6 +88,8 @@ async def create_vibration_pattern(
     payload: VibrationPatternRequest = Body(...),
 ) -> VibrationPatternResponse:
     user_prompt = (payload.user_prompt or "").strip()
+    if len(user_prompt) > 256:
+        raise HTTPException(status_code=400, detail="user_prompt must be 256 characters or less")
     final_prompt = (
         "Create a clean, noticeable vibration pattern."
         if not user_prompt
