@@ -1,18 +1,12 @@
-name: Deploy to ECS
+name: Deploy to EC2
 
 on:
   push:
     branches: ["main"]
 
 env:
-  AWS_REGION: ap-southeast-2
-  ECR_REGISTRY: 285750004415.dkr.ecr.ap-southeast-2.amazonaws.com
-  ECR_REPOSITORY: alarmcon
-  ECS_CLUSTER: busy-hamster-9rgw7z
-  ECS_SERVICE: alarmcon-task-service-34k5mcx2
-  LISTENER_ARN: arn:aws:elasticloadbalancing:ap-southeast-2:285750004415:listener/app/alarmcon-lb/c1bf6fa32ae9a1ea/de45b2b101322d59
-  TARGET_GROUP_BLUE: arn:aws:elasticloadbalancing:ap-southeast-2:285750004415:targetgroup/alaramcon-group/a8f628a8b107a2e0
-  TARGET_GROUP_GREEN: arn:aws:elasticloadbalancing:ap-southeast-2:285750004415:targetgroup/alarmcon-group-green/6d0ce6c2aac8f1ee
+  EC2_HOST: alarmcon.xyz
+  DEPLOY_PATH: /opt/alarmcon/app
 
 jobs:
   deploy:
@@ -24,79 +18,48 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Configure AWS Credentials
-        uses: aws-actions/configure-aws-credentials@v4
+      - name: Deploy via SSH
+        uses: appleboy/ssh-action@v1
         with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: ${{ env.AWS_REGION }}
+          host: ${{ env.EC2_HOST }}
+          username: ec2-user
+          key: ${{ secrets.EC2_SSH_PRIVATE_KEY }}
+          script_stop: true
+          command_timeout: 5m
+          script: |
+            cd ${{ env.DEPLOY_PATH }}
 
-      - name: Login to Amazon ECR
-        uses: aws-actions/amazon-ecr-login@v2
+            # Pull latest code
+            git fetch origin main
+            git reset --hard origin/main
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+            # Rebuild and restart container
+            docker compose down
+            docker compose build --no-cache
+            docker compose up -d
 
-      - name: Build and push image (amd64)
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          platforms: linux/amd64
-          push: true
-          tags: ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:latest
+            # Wait for container health
+            echo "Waiting for health check..."
+            for i in $(seq 1 30); do
+              if curl -sf http://localhost:8000/health > /dev/null 2>&1; then
+                echo "Health check passed on attempt $i"
+                exit 0
+              fi
+              echo "Attempt $i: waiting 2s..."
+              sleep 2
+            done
 
-      - name: Detect current active target group
-        id: detect-tg
+            echo "Health check failed after 30 attempts"
+            docker compose logs --tail 50
+            exit 1
+
+      - name: Verify external health
         run: |
-          CURRENT_TG=$(aws elbv2 describe-listeners \
-            --listener-arns ${{ env.LISTENER_ARN }} \
-            --query 'Listeners[0].DefaultActions[0].TargetGroupArn' \
-            --output text)
-
-          echo "Current target group: $CURRENT_TG"
-
-          if [ "$CURRENT_TG" == "${{ env.TARGET_GROUP_BLUE }}" ]; then
-            echo "NEXT_TG=${{ env.TARGET_GROUP_GREEN }}" >> $GITHUB_OUTPUT
-            echo "Next target group: GREEN"
+          sleep 5
+          HTTP_CODE=$(curl -sf -o /dev/null -w "%{http_code}" https://${{ env.EC2_HOST }}/health || true)
+          if [ "$HTTP_CODE" = "200" ]; then
+            echo "External health check passed (HTTP $HTTP_CODE)"
           else
-            echo "NEXT_TG=${{ env.TARGET_GROUP_BLUE }}" >> $GITHUB_OUTPUT
-            echo "Next target group: BLUE"
+            echo "WARNING: External health check returned HTTP $HTTP_CODE"
+            exit 1
           fi
-
-      - name: Deploy to ECS
-        run: |
-          aws ecs update-service \
-            --cluster ${{ env.ECS_CLUSTER }} \
-            --service ${{ env.ECS_SERVICE }} \
-            --force-new-deployment
-
-      - name: Wait for service stability
-        run: |
-          aws ecs wait services-stable \
-            --cluster ${{ env.ECS_CLUSTER }} \
-            --services ${{ env.ECS_SERVICE }}
-
-      - name: Wait for target group healthy
-        run: |
-          echo "Waiting for target group to have healthy targets..."
-          for i in {1..30}; do
-            HEALTH=$(aws elbv2 describe-target-health \
-              --target-group-arn ${{ steps.detect-tg.outputs.NEXT_TG }} \
-              --query 'TargetHealthDescriptions[?TargetHealth.State==`healthy`] | length(@)' \
-              --output text)
-
-            if [ "$HEALTH" -gt 0 ]; then
-              echo "Target group has $HEALTH healthy target(s)"
-              break
-            fi
-
-            echo "Attempt $i: No healthy targets yet, waiting 10s..."
-            sleep 10
-          done
-
-      - name: Switch listener to new target group
-        run: |
-          echo "Switching listener to: ${{ steps.detect-tg.outputs.NEXT_TG }}"
-          aws elbv2 modify-listener \
-            --listener-arn ${{ env.LISTENER_ARN }} \
-            --default-actions Type=forward,TargetGroupArn=${{ steps.detect-tg.outputs.NEXT_TG }}
