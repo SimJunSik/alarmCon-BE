@@ -22,4 +22,5 @@ ENV PATH="$VIRTUAL_ENV/bin:$PATH"
 
 USER appuser
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Cloud Run injects PORT (default 8080); fall back to 8000 for local docker compose
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]

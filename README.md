@@ -35,12 +35,31 @@ cp .env.example .env
 docker compose up --build
 ```
 
-## AWS 배포 가이드 (요약)
+## GCP Cloud Run 배포
 
-- **ECR**: Docker 이미지를 `docker build` 후 `aws ecr get-login-password`로 로그인, `docker push`.
-- **ECS/Fargate**: 컨테이너 포트 `8000` 노출, 환경 변수 `.env` 내용 등록.
-- **ALB**: `/health` 헬스체크로 설정.
-- **보안**: `OPENAI_API_KEY`는 Secrets Manager 사용 권장.
+`main` 브랜치에 push하면 GitHub Actions([deploy.yml](.github/workflows/deploy.yml))가 이미지를 빌드해 Artifact Registry에 올리고 Cloud Run에 배포합니다.
+
+- **과금**: 요청 기반 과금(`--cpu-throttling`), `min-instances=0`이라 트래픽이 없으면 비용이 발생하지 않습니다.
+- **스케일**: `max-instances=3`, `concurrency=80`
+- **시크릿**: `OPENAI_API_KEY`는 Secret Manager(`openai-api-key`)에서 주입됩니다.
+- **인증**: GitHub Actions는 Workload Identity Federation으로 키 없이 인증합니다.
+
+### 최초 1회 설정
+
+```bash
+gcloud auth login
+PROJECT_ID=<gcp-project-id> ./scripts/gcp-setup.sh
+```
+
+스크립트가 끝나면 출력되는 `GCP_PROJECT_ID`, `GCP_REGION`, `GCP_WIF_PROVIDER`, `GCP_DEPLOY_SA`를 GitHub 저장소 Variables에 등록합니다.
+
+### OpenAI API 키 변경
+
+```bash
+printf '%s' "sk-..." | gcloud secrets versions add openai-api-key --data-file=-
+```
+
+새 리비전이 배포될 때 최신 버전이 반영됩니다.
 
 ## 환경 변수
 

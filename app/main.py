@@ -28,8 +28,17 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+def get_client_ip(request: Request) -> str:
+    # Cloud Run's frontend appends the real client IP as the last X-Forwarded-For entry;
+    # earlier entries are client-supplied and can be spoofed.
+    forwarded_for = request.headers.get("x-forwarded-for")
+    if forwarded_for:
+        return forwarded_for.split(",")[-1].strip()
+    return get_remote_address(request)
+
+
 openai_client = OpenAIClient()
-limiter = Limiter(key_func=get_remote_address)
+limiter = Limiter(key_func=get_client_ip)
 app.state.limiter = limiter
 
 

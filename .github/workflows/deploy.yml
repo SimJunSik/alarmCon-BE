@@ -1,4 +1,4 @@
-name: Deploy to EC2
+name: Deploy to Cloud Run
 
 on:
   push:
@@ -6,61 +6,74 @@ on:
   workflow_dispatch:
 
 env:
-  EC2_HOST: alarmcon.xyz
-  DEPLOY_PATH: /opt/alarmcon/app
+  PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+  REGION: ${{ vars.GCP_REGION || 'asia-northeast1' }}
+  SERVICE: alarmcon-be
+  REPOSITORY: alarmcon
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      id-token: write
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Deploy via SSH
-        uses: appleboy/ssh-action@v1
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
         with:
-          host: ${{ env.EC2_HOST }}
-          username: ec2-user
-          key: ${{ secrets.EC2_SSH_PRIVATE_KEY }}
-          script_stop: true
-          command_timeout: 5m
-          script: |
-            cd ${{ env.DEPLOY_PATH }}
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
 
-            # Pull latest code
-            git fetch origin main
-            git reset --hard origin/main
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@v2
 
-            # Rebuild and restart container
-            docker compose down
-            docker compose build --no-cache
-            docker compose up -d
-
-            # Wait for container health
-            echo "Waiting for health check..."
-            for i in $(seq 1 30); do
-              if curl -sf http://localhost:8000/health > /dev/null 2>&1; then
-                echo "Health check passed on attempt $i"
-                exit 0
-              fi
-              echo "Attempt $i: waiting 2s..."
-              sleep 2
-            done
-
-            echo "Health check failed after 30 attempts"
-            docker compose logs --tail 50
-            exit 1
-
-      - name: Verify external health
+      - name: Build and push image
         run: |
-          sleep 5
-          HTTP_CODE=$(curl -sf -o /dev/null -w "%{http_code}" https://${{ env.EC2_HOST }}/health || true)
-          if [ "$HTTP_CODE" = "200" ]; then
-            echo "External health check passed (HTTP $HTTP_CODE)"
-          else
-            echo "WARNING: External health check returned HTTP $HTTP_CODE"
-            exit 1
-          fi
+          IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPOSITORY}/${SERVICE}:${GITHUB_SHA}"
+          gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
+          docker build --platform linux/amd64 -t "$IMAGE" .
+          docker push "$IMAGE"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+
+      - name: Deploy to Cloud Run
+        id: deploy
+        uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          service: ${{ env.SERVICE }}
+          region: ${{ env.REGION }}
+          image: ${{ env.IMAGE }}
+          env_vars: |
+            ENV=production
+          secrets: |
+            OPENAI_API_KEY=openai-api-key:latest
+          # Request-based billing: scale to zero, CPU only allocated during requests.
+          # max-instances caps cost and keeps the in-memory rate limiter roughly effective.
+          flags: >-
+            --service-account=alarmcon-run@${{ env.PROJECT_ID }}.iam.gserviceaccount.com
+            --allow-unauthenticated
+            --cpu-throttling
+            --min-instances=0
+            --max-instances=3
+            --concurrency=80
+            --cpu=1
+            --memory=512Mi
+            --timeout=300
+
+      - name: Verify health
+        run: |
+          URL="${{ steps.deploy.outputs.url }}"
+          for i in $(seq 1 10); do
+            HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" "$URL/health" || true)
+            if [ "$HTTP_CODE" = "200" ]; then
+              echo "Health check passed on attempt $i ($URL)"
+              exit 0
+            fi
+            echo "Attempt $i: HTTP $HTTP_CODE, waiting 3s..."
+            sleep 3
+          done
+          echo "Health check failed"
+          exit 1
